@@ -55,22 +55,20 @@ extension SwapV3TransactionDecorator: ITransactionDecorator {
 
         var tokenOutIsEther = false
         var recipientOverride: Address? = nil
-        var swapMethod: ContractMethod? = contractMethod
+        var swapMethod = contractMethod
 
         if let contractMethod = contractMethod as? MulticallMethod {
-            let unwrapMethod = contractMethod.methods.compactMap { $0 as? UnwrapWeth9Method }.first
-            swapMethod = contractMethod.methods.first(where: {
-                $0 is ExactInputMethod ||
-                    $0 is ExactInputSingleMethod ||
-                    $0 is ExactOutputMethod ||
-                    $0 is ExactOutputSingleMethod
-            })
-            tokenOutIsEther = unwrapMethod != nil
-            recipientOverride = unwrapMethod?.recipient
-        }
+            guard let parts = Self.multicallParts(methods: contractMethod.methods) else {
+                return nil
+            }
 
-        guard let swapMethod else {
-            return nil
+            if parts.unwrapMethod != nil, !unwrapsSwapOutput(swapMethod: parts.swapMethod, to: to) {
+                return nil
+            }
+
+            swapMethod = parts.swapMethod
+            tokenOutIsEther = parts.unwrapMethod != nil
+            recipientOverride = parts.unwrapMethod?.recipient
         }
 
         return decoration(
@@ -83,6 +81,44 @@ extension SwapV3TransactionDecorator: ITransactionDecorator {
             tokenOutIsEther: tokenOutIsEther,
             recipientOverride: recipientOverride
         )
+    }
+
+    /// Whether an `unwrapWETH9` in the same multicall pays out what the swap bought: the swap must buy WETH and leave it in the
+    /// router, otherwise the unwrap pays out something else (or nothing) while the decoration would show the swap's amount as
+    /// ETH to the unwrap's recipient.
+    private func unwrapsSwapOutput(swapMethod: ContractMethod, to: Address) -> Bool {
+        let output: (tokenOut: Address, recipient: Address)
+
+        switch swapMethod {
+        case let method as ExactInputSingleMethod: output = (method.tokenOut, method.recipient)
+        case let method as ExactOutputSingleMethod: output = (method.tokenOut, method.recipient)
+        case let method as ExactInputMethod: output = (method.tokenOut, method.recipient)
+        case let method as ExactOutputMethod: output = (method.tokenOut, method.recipient)
+        default: return false
+        }
+
+        return output.tokenOut == wethAddress && (output.recipient == SwapRouter.addressThis || output.recipient == to)
+    }
+
+    /// The swap and the unwrap of a multicall, or nil unless it holds exactly one swap, at most one `unwrapWETH9` and at most
+    /// one `refundETH`, and nothing else. Anything more would not be shown in the decoration, yet would be signed.
+    private static func multicallParts(methods: [ContractMethod]) -> (swapMethod: ContractMethod, unwrapMethod: UnwrapWeth9Method?)? {
+        let swapMethods = methods.filter {
+            $0 is ExactInputMethod ||
+                $0 is ExactInputSingleMethod ||
+                $0 is ExactOutputMethod ||
+                $0 is ExactOutputSingleMethod
+        }
+        let unwrapMethods = methods.compactMap { $0 as? UnwrapWeth9Method }
+        let refundMethodCount = methods.filter { $0 is RefundEthMethod }.count
+
+        guard swapMethods.count == 1, unwrapMethods.count <= 1, refundMethodCount <= 1,
+              methods.count == swapMethods.count + unwrapMethods.count + refundMethodCount
+        else {
+            return nil
+        }
+
+        return (swapMethod: swapMethods[0], unwrapMethod: unwrapMethods.first)
     }
 
     private func decoration(from: Address, to: Address, value: BigUInt, contractMethod: ContractMethod, internalTransactions: [InternalTransaction], eventInstances: [ContractEventInstance], tokenOutIsEther: Bool, recipientOverride: Address?) -> TransactionDecoration? {

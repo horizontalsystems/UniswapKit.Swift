@@ -3,6 +3,9 @@ import EvmKit
 import Foundation
 
 class SwapRouter {
+    /// `ADDRESS_THIS` of the router: a swap paid to it leaves the output in the router, for a later call such as `unwrapWETH9`.
+    static let addressThis = Address(raw: Data(repeating: 0, count: 19) + Data([2]))
+
     private let dexType: DexType
 
     init(dexType: DexType) {
@@ -68,8 +71,8 @@ extension SwapRouter {
         let recipient = tradeOptions.recipient ?? receiveAddress
 //        let deadline = BigUInt(Date().timeIntervalSince1970 + tradeOptions.ttl)
 
-        // if you try to swap erc20 -> ETH, recipient will be zeros.
-        let swapRecipient = tradeData.trade.tokenAmountOut.token.isEther ? (try! Address(hex: "0x0000000000000000000000000000000000000002")) : recipient
+        // A swap to ETH leaves the WETH in the router (ADDRESS_THIS) for the unwrapWETH9 that follows.
+        let swapRecipient = tradeData.trade.tokenAmountOut.token.isEther ? SwapRouter.addressThis : recipient
         let ethValue = tradeData.trade.tokenAmountIn.token.isEther ? tradeData.trade.tokenAmountIn.rawAmount : 0
 
         let swapMethod = buildMethodForExact(
